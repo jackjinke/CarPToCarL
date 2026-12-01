@@ -86,8 +86,8 @@ android {
             // 蓝牙授权）需要在它自己身上重新授予；两个包同时运行会抢同一个车机，
             // 联调时先把另一个停掉。
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
-            resValue("string", "app_name", "CarPToCarL Dev")
+            versionNameSuffix = "-protocol-r1"
+            resValue("string", "app_name", "CarPToCarL Protocol r1")
         }
     }
 

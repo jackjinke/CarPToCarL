@@ -4259,6 +4259,7 @@ class AirPlayClient(
 
     /** RECORD：激活会话（接收端 onSessionActive）。路径用相对 `/`（catplay record() 同款）。 */
     fun record(): Boolean {
+        val probeStartedAt = System.nanoTime()
         val budget =
             synchronized(transportLock) {
                 val owner = socket
@@ -4269,10 +4270,16 @@ class AirPlayClient(
             log("AIRPLAY: RECORD 失败 - 控制通道未连接")
             return false
         }
+        val probeConnection = Integer.toHexString(System.identityHashCode(budget.owner))
+        log("PROTO-R1: RECORD_CALL connection=$probeConnection single=$restrictSingleRecord accepted=${budget.accepted}")
 
         var callback: (() -> Unit)? = null
         val accepted =
             budget.serialize {
+                log(
+                    "PROTO-R1: RECORD_SERIAL connection=$probeConnection " +
+                        "waitedMs=${(System.nanoTime() - probeStartedAt) / 1_000_000L} accepted=${budget.accepted}",
+                )
                 if (!ownsRecordBudget(budget)) return@serialize false
                 if (restrictSingleRecord && budget.accepted) {
                     log("AIRPLAY: 跳过重复 RECORD（本车机对重复 RECORD 过敏）——会话已激活，按成功处理")
@@ -4291,6 +4298,7 @@ class AirPlayClient(
                     } catch (error: IOException) {
                         budget.finishAttempt(accepted = false)
                         log("AIRPLAY: RECORD 失败 - ${error.message}")
+                        log("PROTO-R1: RECORD_IO connection=$probeConnection accepted=${budget.accepted}")
                         return@serialize false
                     }
                 val ok = isStatus200(statusLine)
@@ -4301,6 +4309,10 @@ class AirPlayClient(
                     if (ok) callback = takeFirstRecordCallbackLocked()
                 }
                 log(if (ok) "AIRPLAY: ✓ RECORD 完成——会话已激活" else "AIRPLAY: RECORD 应答 [$statusLine]")
+                log(
+                    "PROTO-R1: RECORD_RESPONSE connection=$probeConnection status=$statusLine " +
+                        "ok=$ok activated=${budget.accepted} elapsedMs=${(System.nanoTime() - probeStartedAt) / 1_000_000L}",
+                )
                 ok
             }
         callback?.invoke()

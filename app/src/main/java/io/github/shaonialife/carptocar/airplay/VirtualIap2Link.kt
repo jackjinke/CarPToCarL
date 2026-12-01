@@ -137,6 +137,7 @@ class VirtualIap2Link(
     @Volatile
     private var linkClosed = false
     private val engine = Iap2LinkEngine(reliableTransport = true, declaredWindow = 32)
+    private val protocolRoadProbe = ProtocolRoadProbe(log)
     private var parser = Iap2Csm.Parser()
     private var frameCount = 0
     private var started = false
@@ -1119,6 +1120,10 @@ class VirtualIap2Link(
 
     private fun finishMfiLocked(mib3: Boolean) {
         mfiFinished = true
+        log(
+            "PROTO-R1: AUTH_COMPLETE mib3=$mib3 deferred=${deferredSubscriptions.size} " +
+                "routeComponents=${deferredRouteComponents.size} power=$deferredPowerUpdates",
+        )
         sendCsmLocked(Iap2MessageIds.MFI_AUTHENTICATION_SUCCEEDED)
         if (mib3) {
             mib3AuthStage = 4
@@ -2252,6 +2257,7 @@ class VirtualIap2Link(
 
     private fun registerLinkDiagnostics() {
         engine.onPeerSynchronizationAdopted = { sync ->
+            protocolRoadProbe.negotiated(sync)
             val zeroAck = sync.noAck
             log(
                 "IAPLINK: 采纳对端会话表 maxOutgoing=${sync.maxOutgoing} maxLen=${sync.maxLength} " +
@@ -2268,6 +2274,7 @@ class VirtualIap2Link(
             log("IAPLINK: ⚠ $detail")
         }
         engine.onSendWindowHold = { peerMax, effective, backlog ->
+            log("PROTO-R1: WINDOW_HOLD noAck=${engine.peerSynchronization?.noAck} peer=$peerMax effective=$effective backlog=$backlog")
             log(
                 "IAPLINK: 对端窗口 $peerMax 帧（本端声明 ${engine.declaredSendWindow}）→ 按 $effective 发，" +
                     "其余 $backlog 帧 holding 等 ACK",
@@ -2289,6 +2296,7 @@ class VirtualIap2Link(
             }
         }
         engine.onFrameSent = { control, sequence, ack, sessionId, size ->
+            protocolRoadProbe.sent(control, sequence, ack, sessionId, size)
             if (shouldLogLinkFrame(txFrameLogs, control, size)) {
                 txFrameLogs++
                 log(
