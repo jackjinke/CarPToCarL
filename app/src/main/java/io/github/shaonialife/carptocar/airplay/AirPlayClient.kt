@@ -149,14 +149,11 @@ class AirPlayClient(
     @Volatile
     private var negotiatedInfo: Map<*, *>? = null
 
-    /** 会话级 RECORD 预算：默认允许重复；[restrictSingleRecord] 打开后只放行第一次。 */
-    private val recordBudget = RecordBudget()
+    @Volatile
+    private var recordBudget: RecordBudget? = null
 
-    /** 首次 RECORD 完成的时刻（uptimeMillis）；0 = 本轮还没 RECORD。 */
-    @Volatile private var recordedAtMs: Long = 0L
-
-    /** 连接阶段卡片只读：RECORD 是否拿到过 200（跳过重复 RECORD 也视为已激活）。 */
-    val recordAccepted: Boolean get() = recordedAtMs > 0L
+    /** 当前控制连接上的 RECORD 是否拿到过 200。 */
+    val recordAccepted: Boolean get() = recordBudget?.let { it.accepted && ownsRecordBudget(it) } == true
 
     /** 「Restoring LUM」初始接管只豁免一次，之后真让屏照常处理。 */
     @Volatile private var initialScreenTakeoverIgnored = false
@@ -168,8 +165,8 @@ class AirPlayClient(
     /** 本会话是否已发送过 disableBluetooth（幂等：单会话至多一次）。 */
     private val disableBluetoothSent = AtomicBoolean(false)
 
-    private val firstRecordLock = Any()
-    private var firstRecordAccepted = false
+    // 和连接关闭、确认激活共用 transportLock；回调本身在锁外执行。
+    private var firstRecordCallbackDelivered = false
     private var firstRecordCallback: (() -> Unit)? = null
 
     /**
@@ -177,17 +174,21 @@ class AirPlayClient(
      * 若首个真实 200 早于注册到达，则注册时原子补发一次。
      */
     fun onFirstRecordAccepted(callback: () -> Unit) {
-        val fireNow =
-            synchronized(firstRecordLock) {
+        val ready =
+            synchronized(transportLock) {
+                if (firstRecordCallbackDelivered) return
                 firstRecordCallback = callback
-                if (firstRecordAccepted) {
-                    firstRecordCallback = null
-                    true
-                } else {
-                    false
-                }
+                takeFirstRecordCallbackLocked()
             }
-        if (fireNow) callback()
+        ready?.invoke()
+    }
+
+    private fun takeFirstRecordCallbackLocked(): (() -> Unit)? {
+        if (!recordAccepted) return null
+        val callback = firstRecordCallback ?: return null
+        firstRecordCallback = null
+        firstRecordCallbackDelivered = true
+        return callback
     }
 
     /**
@@ -195,16 +196,11 @@ class AirPlayClient(
      *
      * 由 [io.github.shaonialife.carptocar.SessionController] 在解析出流顺序后设置，口径与
      * [StreamOrderMemory] 一致（已知型号快路径，或已学到「音频优先」）。这类车机收到第二次
-     * RECORD 会直接关掉自己的 AirPlay 服务（现场表现：一放声音车机重启）。收紧之后
-     * [record] 直接按成功返回，调用方照常推包——第一轮 nudge 仍由奥迪 MIB3 独占，
-     * 它的默认值保持「允许重复」不变。
+     * RECORD 会直接关掉自己的 AirPlay 服务（现场表现：一放声音车机重启）。首个 RECORD
+     * 成功后，[record] 不再补发，直接按成功返回；奥迪 MIB3 仍需要默认允许的补发。
      */
     @Volatile
     var restrictSingleRecord: Boolean = false
-        set(value) {
-            field = value
-            if (value) recordBudget.restrictToSingle()
-        }
 
     // ---- 对外流程 ----
 
@@ -1139,6 +1135,9 @@ class AirPlayClient(
             val inFlight = pendingResponses.isNotEmpty()
             runCatching { socket?.close() }
             socket = null
+            recordBudget = null
+            firstRecordCallback = null
+            firstRecordCallbackDelivered = false
             activeHost = null
             activeAddress = null
             // 新连接总是从**明文**开始（pair-verify 成功后才切加密）：旧连接的 cipher 必须
@@ -4255,48 +4254,56 @@ class AirPlayClient(
 
     /** RECORD：激活会话（接收端 onSessionActive）。路径用相对 `/`（catplay record() 同款）。 */
     fun record(): Boolean {
-        // 会话级激活只需一次。对重复 RECORD 过敏的接收端（宝马 iD6 / JYBOX-80）收到第二次
-        // 会关掉自己的 AirPlay 服务，这里直接当成功——调用方要的是「会话已激活」这个结论，
-        // 而它确实成立（第一次 RECORD 已经 200）。
-        if (!recordBudget.shouldSend()) {
-            log("AIRPLAY: 跳过重复 RECORD（${recordBudget.describeSkip()}）——会话已激活，按成功处理")
-            return true
-        }
-        val setRecordedAt = recordedAtMs == 0L
-        if (setRecordedAt) recordedAtMs = SystemClock.uptimeMillis()
-        return try {
-            val (statusLine, _) =
-                request(
-                    "RECORD",
-                    "/",
-                    BinaryPlist.encode(linkedMapOf<String, Any?>()),
-                    contentType = "application/x-apple-binary-plist",
-                )
-            // 报文确实发出去了（拿到应答，不论状态码）：记进预算，后续不再补发。
-            recordBudget.noteSent()
-            val ok = commandAccepted(statusLine, ByteArray(0))
-            log(if (ok) "AIRPLAY: ✓ RECORD 完成——会话已激活" else "AIRPLAY: RECORD 应答 [$statusLine]")
-            if (ok) {
-                val callback =
-                    synchronized(firstRecordLock) {
-                        if (firstRecordAccepted) {
-                            null
-                        } else {
-                            firstRecordAccepted = true
-                            val cb = firstRecordCallback
-                            firstRecordCallback = null
-                            cb
-                        }
-                    }
-                callback?.invoke()
+        val budget =
+            synchronized(transportLock) {
+                val owner = socket
+                if (owner == null || cancelled || owner.isClosed) null
+                else recordBudget?.takeIf { it.owner === owner } ?: RecordBudget(owner).also { recordBudget = it }
             }
-            ok
-        } catch (error: IOException) {
-            if (setRecordedAt) recordedAtMs = 0L
-            log("AIRPLAY: RECORD 失败 - ${error.message}")
-            false
+        if (budget == null) {
+            log("AIRPLAY: RECORD 失败 - 控制通道未连接")
+            return false
         }
+
+        var callback: (() -> Unit)? = null
+        val accepted =
+            budget.serialize {
+                if (!ownsRecordBudget(budget)) return@serialize false
+                if (restrictSingleRecord && budget.accepted) {
+                    log("AIRPLAY: 跳过重复 RECORD（本车机对重复 RECORD 过敏）——会话已激活，按成功处理")
+                    return@serialize true
+                }
+                budget.beginAttempt()
+                val statusLine =
+                    try {
+                        request(
+                            "RECORD",
+                            "/",
+                            BinaryPlist.encode(linkedMapOf<String, Any?>()),
+                            contentType = "application/x-apple-binary-plist",
+                            requestSocket = budget.owner,
+                        ).first
+                    } catch (error: IOException) {
+                        budget.finishAttempt(accepted = false)
+                        log("AIRPLAY: RECORD 失败 - ${error.message}")
+                        return@serialize false
+                    }
+                val ok = isStatus200(statusLine)
+                synchronized(transportLock) {
+                    // 旧连接的 200 可能与断开同时到达，不能拿它激活新连接。
+                    if (!ownsRecordBudget(budget)) return@serialize false
+                    budget.finishAttempt(ok)
+                    if (ok) callback = takeFirstRecordCallbackLocked()
+                }
+                log(if (ok) "AIRPLAY: ✓ RECORD 完成——会话已激活" else "AIRPLAY: RECORD 应答 [$statusLine]")
+                ok
+            }
+        callback?.invoke()
+        return accepted
     }
+
+    private fun ownsRecordBudget(budget: RecordBudget): Boolean =
+        !cancelled && socket === budget.owner && !budget.owner.isClosed
 
     /**
      * 连接事件通道（接收端在 SETUP 应答的 eventPort 上等我们）。
@@ -4474,9 +4481,7 @@ class AirPlayClient(
                             val reply =
                                 if (command["type"] == "changeModes") {
                                     val changeParams = command["params"] as? Map<*, *>
-                                    val sinceRecord =
-                                        if (recordedAtMs == 0L) Long.MAX_VALUE
-                                        else SystemClock.uptimeMillis() - recordedAtMs
+                                    val sinceRecord = recordBudget?.elapsedSinceAttemptMs() ?: Long.MAX_VALUE
                                     val initialRestore =
                                         !initialScreenTakeoverIgnored &&
                                             AirPlayResourceState.isInitialRestoreReason(changeParams) &&
@@ -4760,14 +4765,16 @@ class AirPlayClient(
         timeoutMillis: Int = 10_000,
         contentType: String = "application/octet-stream",
         extraHeaders: List<Pair<String, String>> = emptyList(),
+        requestSocket: Socket? = socket,
     ): Pair<String, ByteArray> {
-        val client = socket ?: throw IOException("未连接")
+        val client = requestSocket ?: throw IOException("未连接")
         // System.nanoTime：单调时钟，JVM 单测里也可用
         val startedAt = System.nanoTime()
-        startReader(client)
         val queue = java.util.concurrent.LinkedBlockingQueue<Pair<String, ByteArray>>(1)
         val cseq: Int
         synchronized(rtspWriteLock) {
+            if (socket !== client) throw IOException("控制通道已更换")
+            startReaderLocked(client)
             cseq = ++cSeq
             // 先登记再写：响应可能在 write 返回前就到达
             pendingResponses[cseq] = queue
@@ -4969,19 +4976,16 @@ class AirPlayClient(
         waiting.forEach { it.offer(RTSP_CLOSED_MARK to ByteArray(0)) }
     }
 
-    private fun startReader(client: Socket) {
-        val previous: Socket?
-        synchronized(rtspWriteLock) {
-            if (readerSocket === client && readerThread?.isAlive == true) return
-            previous = readerSocket
-            readerSocket = client
-            val generation = ++readerGeneration
-            readerThread =
-                Thread({ readLoop(client, generation) }, "airplay-rtsp-reader").apply {
-                    isDaemon = true
-                    start()
-                }
-        }
+    private fun startReaderLocked(client: Socket) {
+        if (readerSocket === client && readerThread?.isAlive == true) return
+        val previous = readerSocket
+        readerSocket = client
+        val generation = ++readerGeneration
+        readerThread =
+            Thread({ readLoop(client, generation) }, "airplay-rtsp-reader").apply {
+                isDaemon = true
+                start()
+            }
         // 旧 socket 由本线程持有其输入流：必须关掉（会抛 SocketException 让旧读线程退出），
         // 否则两个读线程可能阻塞在同一连接上抢包——异步派发后这会导致响应错投
         if (previous != null && previous !== client) {
