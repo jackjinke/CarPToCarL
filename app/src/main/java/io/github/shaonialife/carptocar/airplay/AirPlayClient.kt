@@ -192,12 +192,17 @@ class AirPlayClient(
     }
 
     /**
-     * 本接收端对「会话激活后再发一次 RECORD」过敏（宝马 iD6 / NBT Evo、JYBOX-80）。
+     * RECORD 发的是空 bplist，激活的是整个会话，而不是某一条流。默认允许补发，是因为奥迪 MIB3
+     * 在音频流事后 SETUP 加入会话时，需要再发一次 RECORD 当 nudge，否则不排播音频。
      *
-     * 由 [io.github.shaonialife.carptocar.SessionController] 在解析出流顺序后设置，口径与
-     * [StreamOrderMemory] 一致（已知型号快路径，或已学到「音频优先」）。这类车机收到第二次
-     * RECORD 会直接关掉自己的 AirPlay 服务（现场表现：一放声音车机重启）。首个 RECORD
-     * 成功后，[record] 不再补发，直接按成功返回；奥迪 MIB3 仍需要默认允许的补发。
+     * 对重复 RECORD 敏感的接收端，首个 RECORD 成功后就不再补发，[record] 直接按成功返回：
+     * - 宝马 iD6 / NBT Evo（`F49-NBTEvo-0716` / `G38-NBTEvo-0716`）：2026-11-14 现场日志
+     *   `22:44:12.356 远端控制通道结束 - control EOF` → `22:44:18.485 NSD: 服务消失 CarPlay`；
+     *   同一会话里第一次 RECORD 后视频稳跑了 106 秒，第二次才让 AirPlay 服务关闭。
+     * - JYBOX-80 / Magic-Car-Link（issue #14）：补发 RECORD 回非 200，并把 0x4301 置 0。
+     *
+     * 由 [io.github.shaonialife.carptocar.SessionController] 解析流顺序后设置，口径与
+     * [StreamOrderMemory] 一致（已知型号快路径、学到或手动选择「音频优先」）。
      */
     @Volatile
     var restrictSingleRecord: Boolean = false
