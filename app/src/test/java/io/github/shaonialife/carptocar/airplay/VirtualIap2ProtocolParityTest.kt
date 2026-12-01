@@ -157,6 +157,43 @@ class VirtualIap2ProtocolParityTest {
         }
     }
 
+    @Test
+    fun nowPlayingAnnouncesArtworkOnlyWhenTheNegotiatedSetupFits() {
+        val v1Setup = byteArrayOf(7, 4, 0, 0, 0, 0, 0, 0, 0, 1)
+        val cases = listOf(
+            Triple(1, 10, v1Setup),
+            Triple(2, 10, null),
+            Triple(2, 11, null),
+            Triple(2, 12, v1Setup + byteArrayOf(0, 2)),
+        )
+        for ((version, ceiling, expectedSetup) in cases) {
+            Peer(maxLength = 10 + ceiling, fileVersion = version).use { car ->
+                car.nowPlaying = song(artworkId = 7)
+                car.artwork = byteArrayOf(0x6C)
+                car.open()
+                car.requestChallenge()
+                car.finishChallenge()
+
+                val packets = car.sendCsm(0x5000)
+                val update = car.messages(packets).single { it.messageId == 0x5001 }
+                val media = Iap2Csm.parseParams(Iap2Csm.parseParams(update.body).single { it.id == 0 }.value)
+                assertEquals("Current track\u0000", media.single { it.id == 0x0001 }.value.decodeToString())
+                val artworkIds = media.filter { it.id == 0x001A }.map { it.value.toList() }
+                val filePackets = packets.filter { it.session == 12 }
+                if (expectedSetup == null) {
+                    assertTrue("FTv$version at $ceiling B must not advertise an unusable ID", artworkIds.isEmpty())
+                    assertTrue(filePackets.isEmpty())
+                } else {
+                    assertEquals(listOf(listOf<Byte>(7)), artworkIds)
+                    assertArrayEquals(expectedSetup, filePackets.single().payload)
+                    val data = car.sendDatagram(byteArrayOf(7, 1)).single()
+                    assertEquals(12, data.session)
+                    assertArrayEquals(byteArrayOf(7, 0xC0.toByte(), 0x6C), data.payload)
+                }
+            }
+        }
+    }
+
     private class Peer(
         private val maxLength: Int = 2048,
         private val window: Int = 5,

@@ -323,6 +323,37 @@ class Iap2LinkEngineTest {
         assertEquals("对端也声明 0x7F 时不该截断", 7, parseFrames(phone.takeOutput()).size)
     }
 
+    @Test
+    fun responderHonorsFirstWindowBeforeReceivingAnyAck() {
+        val phone = Iap2LinkEngine(reliableTransport = true, declaredWindow = 32)
+        phone.enterNegotiating()
+        val csm = Iap2Csm.encode(0x5001, ByteArray(42) { it.toByte() })
+        assertTrue(phone.sendControl(csm, 1))
+        assertTrue(phone.takeOutput().isEmpty())
+
+        val sync = Iap2LinkEngine.SynchronizationPayload(
+            maxOutgoing = 1,
+            maxLength = 26,
+            retransmissionTimeoutMillis = 2000,
+            acknowledgementTimeoutMillis = 100,
+            maxRetransmissions = 3,
+            maxAcknowledgements = 1,
+            sessions = listOf(Iap2LinkEngine.SessionDescriptor(1, 0, 2)),
+        )
+        phone.feed(buildFrame(0x80, 42, 0, 0, sync.encode()), 2)
+        val handshake = parseFrames(phone.takeOutput())
+        assertEquals(0xC0, handshake.first().control)
+        var batch = handshake.drop(1)
+        for (offset in 0 until 48 step 16) {
+            val fragment = batch.single()
+            assertEquals(1, fragment.sessionId)
+            assertArrayEquals(csm.copyOfRange(offset, offset + 16), fragment.payload)
+            phone.feed(buildFrame(0x40, 42, fragment.sequence, 0, null), 3L + offset)
+            batch = parseFrames(phone.takeOutput())
+        }
+        assertTrue(batch.isEmpty())
+    }
+
     // A zero retry count alone is not the zero-ACK Wi-Fi mode that had to bypass the window for the MIB3 burst.
     @Test
     fun anyNonzeroAckParameterKeepsConfirmationAndWindow() {

@@ -60,6 +60,10 @@ object Iap2ArtworkTransfer {
 
     /** 文件类型：正在播放封面。 */
     private const val FILE_TYPE_NOW_PLAYING_ARTWORK = 0x0002
+    private const val SETUP_BASE_BYTES = 10
+
+    internal fun setupSize(sessionVersion: Int): Int =
+        if (sessionVersion >= 2) SETUP_BASE_BYTES + 2 else SETUP_BASE_BYTES
 
     /** 单个数据报的原始负载上限（数据报总长 = 该值 + 2 字节头）。 */
     const val CHUNK_BYTES = 2_000
@@ -78,14 +82,13 @@ object Iap2ArtworkTransfer {
         sessionVersion: Int,
     ): ByteArray {
         require(transferId in 1..0xFF) { "transferId must be 1..255" }
-        val hasFileType = sessionVersion >= 2
-        val datagram = ByteArray(if (hasFileType) 12 else 10)
+        val datagram = ByteArray(setupSize(sessionVersion))
         datagram[0] = transferId.toByte()
         datagram[1] = CMD_SETUP.toByte()
         for (index in 0 until 8) {
             datagram[2 + index] = (size.toLong() ushr (56 - index * 8)).toByte()
         }
-        if (hasFileType) {
+        if (datagram.size > SETUP_BASE_BYTES) {
             datagram[10] = (FILE_TYPE_NOW_PLAYING_ARTWORK ushr 8).toByte()
             datagram[11] = FILE_TYPE_NOW_PLAYING_ARTWORK.toByte()
         }

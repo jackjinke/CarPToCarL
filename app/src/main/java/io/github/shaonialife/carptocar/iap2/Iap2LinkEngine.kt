@@ -661,9 +661,7 @@ class Iap2LinkEngine(
      */
     fun canSendFileNow(): Boolean {
         if (state != State.NORMAL || sendBacklog.isNotEmpty()) return false
-        if (noAck) return true
-        val last = lastSentAcknowledged ?: return true
-        return sequenceDistance(sentSequence, last) < effectiveSendWindow(peerSynchronization)
+        return noAck || outstandingForSendWindow() < effectiveSendWindow(peerSynchronization)
     }
 
     // ---- 接收解析 ----
@@ -1091,6 +1089,10 @@ class Iap2LinkEngine(
     private fun effectiveSendWindow(peer: SynchronizationPayload?): Int =
         minOf(declaredMaxOutgoing, peer?.maxOutgoing?.coerceAtLeast(1) ?: declaredMaxOutgoing)
 
+    // Until the peer sends its first ACK, count the data frames we actually placed in flight.
+    private fun outstandingForSendWindow(): Int =
+        lastSentAcknowledged?.let { sequenceDistance(sentSequence, it) } ?: unacknowledged.size
+
     /**
      * 记录「窗口满 → 停发等 ACK」的起点，同一段停发只回调一次。
      *
@@ -1128,8 +1130,7 @@ class Iap2LinkEngine(
         val limit = maxPayloadBytes
         while (sendBacklog.isNotEmpty()) {
             val packet = sendBacklog.first()
-            val windowFull = !noAck &&
-                lastSentAcknowledged?.let { sequenceDistance(sentSequence, it) >= window } == true
+            val windowFull = !noAck && outstandingForSendWindow() >= window
             // 发后不管的帧可以越过满窗；奥迪 MIB3 转到 Wi-Fi 后曾不再给蓝牙链路回 ACK。
             if (windowFull && packet.awaitAck) {
                 noteWindowHold(window, peer, nowMillis)

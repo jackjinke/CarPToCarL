@@ -985,7 +985,7 @@ class Iap2SenderSession(
         ) {
             val fastRetryNanos = AvailabilityRetryBudget.fastRetryNanos(cinemoStack)
             val fastDeadline = availabilityFirstSentAtNanos + fastRetryNanos
-            if (!peerCaughtUpWithLastSent() &&
+            if (peerAckIndicatesStall() &&
                 channel.isAlive &&
                 System.nanoTime() < fastDeadline
             ) {
@@ -996,7 +996,7 @@ class Iap2SenderSession(
                         minOf(deadline, fastDeadline),
                     )
             }
-            if (startSession == null && !peerCaughtUpWithLastSent()) {
+            if (startSession == null && peerAckIndicatesStall()) {
                 val waitedSeconds = (System.nanoTime() - availabilityFirstSentAtNanos) / 1_000_000_000
                 val acked = channel.peerAcknowledgedSequence()
                 // 「整轮零 ACK」与「先 ACK 后停读」是两种不同故障，日志必须分得开
@@ -1632,16 +1632,15 @@ class Iap2SenderSession(
     }
 
     /**
-     * 对端 ACK 水位是否已经追上「我方最后发出的那一帧」。
-     *
-     * 追上 = 最后一帧被读走；没追上 = 车机已经不读这条链路，等 0x4301 只是空转
-     * （判据本身见 [AvailabilityAckProgress]）。
+     * 只在协商了累计 ACK 的链路上检查水位：noAck 链路不维护水位，不能据此判定车机停读。
+     * 水位比较规则见 [AvailabilityAckProgress]。
      */
-    private fun peerCaughtUpWithLastSent(): Boolean =
-        AvailabilityAckProgress.caughtUp(
-            channel.peerAcknowledgedSequence(),
-            channel.lastSentSequence(),
-        )
+    private fun peerAckIndicatesStall(): Boolean =
+        channel.usesCumulativeAck &&
+            !AvailabilityAckProgress.caughtUp(
+                channel.peerAcknowledgedSequence(),
+                channel.lastSentSequence(),
+            )
 
     /**
      * 记下「首帧 0x4300 就此发出」的时刻与此刻的对端确认水位（快速重连判据的起点）。

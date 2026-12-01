@@ -64,8 +64,11 @@ class Iap2LinkChannel(
     var peerDataFrameCount: Int = 0
         private set
 
+    internal val usesCumulativeAck: Boolean
+        get() = synchronized(lock) { engine.peerSynchronization?.noAck != true }
+
     /**
-     * 对端已确认到的我方序号（null = 本轮一次 ACK 都没收到过）。
+     * 在使用累计 ACK 的链路上，对端已确认到的我方序号（null = 尚未收到 ACK）。
      *
      * 会话层用「发送前后的水位差」判断某一帧到底有没有被读走：水位不动 = 车机已经不读
      * 这条链路（2026-11-11 21:12 别克 E2LB：0x4300 之后三档全被丢弃，ack 停在 43，
