@@ -1877,25 +1877,32 @@ class VirtualIap2Link(
         onlyIfChanged: Boolean = false,
     ): Boolean {
         if (!businessReadyLocked()) return false
-        // 车机 CANCEL 过的封面不能再宣告：否则它按编号等一张永远不会来的图。
-        val source =
-            if (np.artworkId != null && np.artworkId in cancelledArtworkIds) {
-                np.copy(artworkId = null)
-            } else {
-                np
+        // Advertise only IDs the peer can actually request and receive on this link.
+        val artworkId = np.artworkId?.takeUnless { it in cancelledArtworkIds }
+        val fileSession = if (artworkId != null) engine.peerFileTransferSession else null
+        val minPayload =
+            when {
+                artworkId == null -> 0
+                fileSession != null -> Iap2ArtworkTransfer.setupSize(fileSession.version)
+                else -> 3 // Receiver-initiated transfer: ID, command, and at least one image byte.
             }
+        val artworkFits = minPayload <= engine.maxPayloadBytes
+        val source = if (np.artworkId != null && (artworkId == null || !artworkFits)) np.copy(artworkId = null) else np
         val (display, stage) = stagedNowPlaying(source, nowMillis())
         val key = nowPlayingKey(display)
         if (onlyIfChanged && key == lastPushedNowPlayingKey) {
             if (stage != null) lyricStage = stage
             return false
         }
+        if (artworkId != null && !artworkFits) {
+            log("IAPLINK: 封面 id=$artworkId 需要 ${minPayload}B，协商载荷上限 ${engine.maxPayloadBytes}B——0x5001 不宣告编号")
+        }
         sendRawCsmLocked(buildNowPlayingUpdate(display))
         if (stage != null) lyricStage = stage
         lastPushedNowPlayingKey = key
         val id = display.artworkId ?: return true
         if (id == artworkDeliveredId || id == artworkPendingId) return true
-        startArtworkTransferLocked(id, np.navigationArtwork)
+        startArtworkTransferLocked(id, np.navigationArtwork, fileSession)
         return true
     }
 
@@ -1914,7 +1921,11 @@ class VirtualIap2Link(
      * 以前两条都按「发 SETUP + 等 START」走，而 SETUP 发在写死的 12 号会话上——奥迪
      * 从没声明过 12 号，于是 19 次 SETUP 一次回声都没有，封面永远到不了车机。
      */
-    private fun startArtworkTransferLocked(id: Int, navigation: Boolean) {
+    private fun startArtworkTransferLocked(
+        id: Int,
+        navigation: Boolean,
+        fileSession: Iap2LinkEngine.SessionDescriptor?,
+    ) {
         if (engine.state != Iap2LinkEngine.State.NORMAL) {
             log("IAPLINK: 封面 id=$id 想传但链路未就绪（${engine.state}）——本轮跳过")
             return
@@ -1930,12 +1941,7 @@ class VirtualIap2Link(
             log("IAPLINK: 封面 id=$id 过大（${bytes.size}B > 16MB）——跳过")
             return
         }
-        val fileSession = engine.peerFileTransferSession
         val setup = fileSession?.let { Iap2ArtworkTransfer.setup(id, bytes.size, it.version) }
-        if (setup != null && setup.size > engine.maxPayloadBytes) {
-            log("IAPLINK: 封面 id=$id SETUP ${setup.size}B 超过每帧载荷上限 ${engine.maxPayloadBytes}B——跳过")
-            return
-        }
         if (ArtworkProtocolOption.enabled) {
             val hash = sha256Hex(bytes)
             if (lastArtworkHash?.first == id && lastArtworkHash?.second == hash) {
