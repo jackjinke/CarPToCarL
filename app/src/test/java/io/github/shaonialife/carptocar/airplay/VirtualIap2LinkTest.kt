@@ -165,6 +165,9 @@ class VirtualIap2LinkTest {
             while (rounds++ < maxRounds && allControl.size != last) {
                 last = allControl.size
                 exchange()
+                // exchange 的末尾可能刚让车机收到第一批；先交付它新生成的 ACK，
+                // 再判断出站是否静止，否则会把「下一批还在等 ACK」误判成收敛。
+                carToLink()
             }
         }
 
