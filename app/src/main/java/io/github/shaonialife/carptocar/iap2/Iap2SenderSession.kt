@@ -2198,14 +2198,8 @@ class Iap2SenderSession(
         // 清单未到时 noteSend 直接放行，不会误裁。
         if (!AccessoryDeclaration.noteSend(messageId, "bt", log)) return
         val frame = Iap2Csm.encode(messageId, joined)
-        val limit = channel.peerMaxControlPayload() ?: (frame.size - 1).coerceAtLeast(1)
-        var offset = 0
-        while (offset < frame.size) {
-            val end = minOf(offset + limit, frame.size)
-            if (!channel.sendControl(frame.copyOfRange(offset, end))) {
-                throw IOException("iAP2 链路在发送 0x${messageId.toString(16)} 时关闭")
-            }
-            offset = end
+        if (!channel.sendControl(frame)) {
+            throw IOException("iAP2 链路在发送 0x${messageId.toString(16)} 时关闭")
         }
         log("iap2 tx=0x${messageId.toString(16).padStart(4, '0')}")
         SessionTrace.csm(SessionTrace.Dir.TX, "bt", messageId, joined)
@@ -2219,14 +2213,8 @@ class Iap2SenderSession(
     ) {
         if (!AccessoryDeclaration.noteSend(messageId, "bt", log)) return
         val frame = Iap2Csm.encode(messageId, body)
-        val limit = channel.peerMaxControlPayload() ?: (frame.size - 1).coerceAtLeast(1)
-        var offset = 0
-        while (offset < frame.size) {
-            val end = minOf(offset + limit, frame.size)
-            if (!channel.sendControl(frame.copyOfRange(offset, end), awaitAck = false)) {
-                throw IOException("iAP2 链路在发送 0x${messageId.toString(16)} 时关闭")
-            }
-            offset = end
+        if (!channel.sendControl(frame, awaitAck = false)) {
+            throw IOException("iAP2 链路在发送 0x${messageId.toString(16)} 时关闭")
         }
         log("iap2 tx=0x${messageId.toString(16).padStart(4, '0')}（发后不管）")
         SessionTrace.csm(SessionTrace.Dir.TX, "bt", messageId, body, "fire-and-forget")
@@ -2247,20 +2235,8 @@ class Iap2SenderSession(
     ) {
         if (!AccessoryDeclaration.noteSend(messageId, "bt", log)) return
         val frame = Iap2Csm.encode(messageId, body)
-        val limit = channel.peerMaxControlPayload() ?: (frame.size - 1).coerceAtLeast(1)
-        var offset = 0
-        while (offset < frame.size) {
-            val end = minOf(offset + limit, frame.size)
-            if (!channel.sendControl(
-                    frame.copyOfRange(offset, end),
-                    awaitAck = true,
-                    retransmitLimit = retransmitLimit,
-                    dropWhenExhausted = true,
-                )
-            ) {
-                throw IOException("iAP2 链路在发送 0x${messageId.toString(16)} 时关闭")
-            }
-            offset = end
+        if (!channel.sendControl(frame, retransmitLimit = retransmitLimit, dropWhenExhausted = true)) {
+            throw IOException("iAP2 链路在发送 0x${messageId.toString(16)} 时关闭")
         }
         log(
             "iap2 tx=0x${messageId.toString(16).padStart(4, '0')}（等确认，最多重传 $retransmitLimit 次；" +

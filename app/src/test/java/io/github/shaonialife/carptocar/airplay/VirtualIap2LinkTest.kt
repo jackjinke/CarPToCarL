@@ -629,6 +629,7 @@ class VirtualIap2LinkTest {
         h.exchangeUntilNormal()
         h.carSends(0x1D01, Iap2Csm.string(0, "MuteCar") + Iap2Csm.string(1, "MuteMfr"))
         h.carSends(0xAA01, Iap2Csm.param(0, ByteArray(642)))
+        assertTrue("认证前不得应答通话订阅", h.carSends(0x4154).isEmpty())
         val before = h.controlFrames().size
         // 三档都不应答：每次越过该档的静默窗口再驱动节拍
         repeat(3) {
@@ -639,6 +640,7 @@ class VirtualIap2LinkTest {
         assertEquals(listOf(20, 32, 16), h.challengeLengths())
         val emitted = h.controlFrames().drop(before).map { it.second }
         assertTrue("挑战全部无应答也要跳过校验发 0xAA05 和问候：frames=$emitted", emitted.containsAll(listOf(0xAA05, 0x4E0C, 0x4E09)))
+        assertEquals("跳过校验也必须在 AA05 和问候后补办早到的订阅", 0x4155, emitted.last())
         assertTrue(h.link.controlSessionReady)
     }
 

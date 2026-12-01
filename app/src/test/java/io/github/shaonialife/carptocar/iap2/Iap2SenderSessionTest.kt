@@ -845,13 +845,7 @@ class Iap2SenderSessionTest {
                     else -> body.reduce { acc, bytes -> acc + bytes }
                 }
             val frame = Iap2Csm.encode(messageId, joined)
-            var offset = 0
-            val limit = channel.peerMaxControlPayload() ?: 2048
-            while (offset < frame.size) {
-                val end = minOf(offset + limit, frame.size)
-                check(channel.sendControl(frame.copyOfRange(offset, end))) { "mock send failed" }
-                offset = end
-            }
+            check(channel.sendControl(frame)) { "mock send failed" }
         }
 
         /**

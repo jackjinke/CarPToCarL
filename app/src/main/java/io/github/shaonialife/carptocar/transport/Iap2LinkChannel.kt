@@ -156,9 +156,9 @@ class Iap2LinkChannel(
     }
 
     /** 对端协商的最大控制载荷（已扣除帧头与校验和），协商前为 null。 */
-    fun peerMaxControlPayload(): Int? = synchronized(lock) { engine.peerSynchronization?.maxLength?.minus(Iap2LinkEngine.HEADER_BYTES + 1) }
+    fun peerMaxControlPayload(): Int? = synchronized(lock) { engine.peerSynchronization?.let { engine.maxPayloadBytes } }
 
-    /** 排入一个完整控制载荷；链路已死返回 false。窗口满时内部积压，由 ACK 驱动发出。 */
+    /** 排入一条完整 CSM；引擎按协商上限切片，窗口满时由 ACK 驱动续发。 */
     fun sendControl(
         bytes: ByteArray,
         awaitAck: Boolean = true,
